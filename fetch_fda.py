@@ -1,4 +1,4 @@
-"""Public FDA ZIP mirror candidate. No Google credentials or private app data."""
+"""Public FDA ZIP mirror. No Google credentials or private app data."""
 import argparse
 import datetime as dt
 import hashlib
@@ -72,12 +72,17 @@ def publish_files(payload, output):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--input', type=Path, help='Official ZIP downloaded by the workflow transport')
     args = parser.parse_args()
-    request = urllib.request.Request(SOURCE, headers={'User-Agent': 'FDA-Orange-Book/1.0'})
-    with urllib.request.urlopen(request, timeout=45) as response:
-        if response.status != 200:
-            raise ValueError('FDA download did not return HTTP 200')
-        payload = response.read(LIMIT + 1)
+    if args.input:
+        with args.input.open('rb') as stream:
+            payload = stream.read(LIMIT + 1)
+    else:
+        request = urllib.request.Request(SOURCE, headers={'User-Agent': 'FDA-Orange-Book/1.0'})
+        with urllib.request.urlopen(request, timeout=45) as response:
+            if response.status != 200:
+                raise ValueError('FDA download did not return HTTP 200')
+            payload = response.read(LIMIT + 1)
     manifest = publish_files(payload, args.output)
     print(json.dumps({'sha256': manifest['sha256'], 'counts': manifest['counts']}))
 
