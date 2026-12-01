@@ -11,13 +11,14 @@ concurrency:
   cancel-in-progress: false
 jobs:
   fetch:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - name: Fetch and validate official ZIP
-        run: python3 fetch_fda.py --output data
+        run: python fetch_fda.py --output data
       - name: Publish validated public FDA files
+        shell: bash
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
