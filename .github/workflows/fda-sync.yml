@@ -15,8 +15,13 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - name: Fetch and validate official ZIP
-        run: python fetch_fda.py --output data
+      - name: Fetch official ZIP with native Windows transport
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest -Uri 'https://www.fda.gov/media/76860/download?attachment=' -OutFile official-fda.zip -TimeoutSec 45
+      - name: Validate official ZIP
+        run: python fetch_fda.py --input official-fda.zip --output data
       - name: Publish validated public FDA files
         shell: bash
         run: |
