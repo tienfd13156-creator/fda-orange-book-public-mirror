@@ -43,9 +43,8 @@ try {
     $start.RedirectStandardInput=$true
     $start.RedirectStandardOutput=$true
     $start.RedirectStandardError=$true
-    $start.Environment['GCM_CREDENTIAL_STORE']='wincred'
-    $start.Environment['GCM_TRACE']='0'
-    $start.Environment['GIT_TRACE']='0'
+    $start.Environment['GCM_CREDENTIAL_STORE']='wincredman'
+    foreach($key in @($start.Environment.Keys)){if($key -match '^(GIT_TRACE|GCM_TRACE|GIT_CURL_VERBOSE)'){$start.Environment.Remove($key) | Out-Null}}
     $process=[System.Diagnostics.Process]::Start($start)
     $process.StandardInput.Write("protocol=https`nhost=github.com`npath=tienfd13156-creator/fda-orange-book-public-mirror.git`nusername=tienfd13156-creator`npassword=$secret`n`n")
     $process.StandardInput.Close()
