@@ -25,10 +25,17 @@ function publish(input,checkout,options={}){
  const destination=path.resolve(checkout);
  if(destination===path.resolve(input)||fs.existsSync(destination)&&!fs.existsSync(path.join(destination,'.git')))throw Error('Use a dedicated mirror checkout');
  function run(args,cwd=destination){
+  const environment={...process.env,GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'Never',GCM_CREDENTIAL_STORE:'wincredman'};
+  // Git treats some trace variables as enabled even when their value is "0".
+  for(const key of Object.keys(environment))if(/^(?:GIT_TRACE|GCM_TRACE|GIT_CURL_VERBOSE)/i.test(key))delete environment[key];
   const result=cp.spawnSync(git,['-c','credential.helper=','-c','credential.helper=manager','-c','credential.useHttpPath=true',...args],{
    cwd,encoding:'utf8',timeout:120000,maxBuffer:1024*1024,
-   env:{...process.env,GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'Never',GCM_CREDENTIAL_STORE:'wincred',GIT_TRACE:'0',GIT_TRACE_CURL:'0',GIT_CURL_VERBOSE:'0',GCM_TRACE:'0'}});
-  if(result.error||result.status!==0)throw Error('Git '+args[0]+' failed: '+String(result.stderr||result.error||'').slice(0,700));
+   env:environment});
+  if(result.error||result.status!==0){
+   const safe=String(result.stderr||'').split(/\r?\n/).filter(line=>/^(fatal:|error:|remote: (?:Permission|Write))/i.test(line))
+    .filter(line=>!/authorization|password|token=/i.test(line)).join(' ').replace(/github_pat_[A-Za-z0-9_]+|gh[pousr]_[A-Za-z0-9_]+/g,'[REDACTED]').slice(0,700);
+   throw Error('Git '+args[0]+' failed (exit '+result.status+'). '+(safe||'Check connection and repository-specific Windows credential.'));
+  }
   return result.stdout.trim();
  }
  if(!fs.existsSync(destination)){
