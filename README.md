@@ -1,5 +1,7 @@
 # FDA Orange Book public mirror
 
+> Current integration status, 2026-12-02: one validated public TXT ZIP baseline and its manifest were manually uploaded to data/ for an end-to-end Google intake test. Google downloaded it, verified all three tables/hash/counts and confirmed the published dataset was unchanged. The Google fallback and hourly manifest monitor are enabled. Windows automatic push is NOT enabled yet: repository-specific Windows credentials are pending owner authentication. The local scheduled download remains active. No private application source or credentials are stored here. Earlier status sections below are chronological history.
+
 Downloads only the official public FDA Orange Book ZIP from https://www.fda.gov/media/76860/download?attachment= . No Google credentials, application code, users, notes, projects, or private data belong in this repository.
 
 The workflow supports manual runs and is scheduled for 04:30 Vietnam time on the 15th of each month (21:30 UTC on the 14th). GitHub schedules can be delayed or disabled by platform policy.
