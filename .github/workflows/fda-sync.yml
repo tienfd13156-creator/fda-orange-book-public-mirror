@@ -1,9 +1,6 @@
 name: Fetch official FDA Orange Book ZIP
 on:
   workflow_dispatch:
-  schedule:
-    # 04:30 Vietnam time on day 15; Google Apps Script remains at 06:00–07:00.
-    - cron: '30 21 14 * *'
 permissions:
   contents: write
 concurrency:
