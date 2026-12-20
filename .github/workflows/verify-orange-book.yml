@@ -1,0 +1,99 @@
+name: Verify Orange Book data for automatic updates
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'data/latest.json'
+      - 'data/*.zip'
+      - '.github/workflows/verify-orange-book.yml'
+  workflow_run:
+    workflows: ['Fetch official FDA Orange Book ZIP']
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+concurrency:
+  group: orange-book-verified
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Always validate the latest main, including when several pushes arrive together.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Check the public manifest, ZIP and all three linked tables
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import datetime as dt
+          import hashlib, json, pathlib, re, subprocess, zipfile
+
+          def require(ok, reason):
+              if not ok:
+                  raise ValueError(reason)
+
+          root = pathlib.Path('data')
+          m = json.loads((root / 'latest.json').read_bytes())
+          require(m['schema'] == 1 and m['source'] == 'https://www.fda.gov/media/76860/download?attachment=', 'Source or schema changed')
+          require(re.fullmatch('[0-9a-f]{64}', m['sha256']) and m['file'] == m['sha256'] + '.zip', 'Invalid filename')
+          path = root / m['file']
+          require(not path.is_symlink() and 0 < path.stat().st_size == m['bytes'] <= 20 * 1024**2, 'Invalid ZIP size')
+          require(hashlib.sha256(path.read_bytes()).hexdigest() == m['sha256'], 'SHA-256 mismatch')
+          def stamp(manifest):
+              return dt.datetime.fromisoformat(manifest['fetchedAt'].replace('Z', '+00:00'))
+          age = dt.datetime.now(dt.timezone.utc) - stamp(m)
+          require(-dt.timedelta(minutes=5) <= age <= dt.timedelta(days=45), 'Stale or future snapshot')
+          prior = 'refs/remotes/origin/orange-book-verified'
+          baseline = dict(products=48990, patents=22599, exclusivities=2462)
+          if subprocess.run(['git','show-ref','--verify','--quiet',prior]).returncode == 0:
+              old = json.loads(subprocess.check_output(['git','show',prior + ':data/latest.json']))
+              require(stamp(m) > stamp(old) or (stamp(m) == stamp(old) and old['sha256'] == m['sha256']), 'Not a newer snapshot')
+              baseline = old['counts']
+
+          tables = {
+              'products.txt': ('products','Ingredient~DF;Route~Trade_Name~Applicant~Strength~Appl_Type~Appl_No~Product_No~TE_Code~Approval_Date~RLD~RS~Type~Applicant_Full_Name'),
+              'patent.txt': ('patents','Appl_Type~Appl_No~Product_No~Patent_No~Patent_Expire_Date_Text~Drug_Substance_Flag~Drug_Product_Flag~Patent_Use_Code~Delist_Flag~Submission_Date'),
+              'exclusivity.txt': ('exclusivities','Appl_Type~Appl_No~Product_No~Exclusivity_Code~Exclusivity_Date')
+          }
+          ids = set()
+          def check_date(text):
+              dt.datetime.strptime(text, '%b %d, %Y')
+          with zipfile.ZipFile(path) as z:
+              require(sorted(z.namelist()) == sorted(tables), 'Unexpected table list')
+              for name, (kind, header) in tables.items():
+                  require(0 < z.getinfo(name).file_size < 25000000, 'Table size out of range')
+                  head, *rows = z.read(name).decode('utf-8-sig').splitlines()
+                  require(head == header and len(rows) == m['counts'][kind], 'Schema/count mismatch in ' + kind)
+                  require(len(rows) * 5 >= baseline[kind] * 4, 'Count drop exceeds 20% in ' + kind)
+                  for row in rows:
+                      r = row.split('~')
+                      require(len(r) == header.count('~') + 1, 'Invalid field count')
+                      if kind == 'products':
+                          key = tuple(r[5:8])
+                          require(key not in ids and key[0] in ('N','A') and re.fullmatch('[0-9]{6}',key[1]) and re.fullmatch('[0-9]{3}',key[2]), 'Invalid or duplicate product')
+                          require(r[0] and ';' in r[1] and r[2] and r[12] in ('OTC','DISCN','RX'), 'Incomplete product')
+                          ids.add(key)
+                          if r[9] != 'Approved Prior to Jan 1, 1982':
+                              check_date(r[9])
+                      else:
+                          require(tuple(r[:3]) in ids and r[3], 'Unlinked or incomplete record')
+                          check_date(r[4])
+                          if kind == 'patents' and r[9]:
+                              check_date(r[9])
+                  print(kind, len(rows))
+          print('Verified public FDA ZIP', m['sha256'])
+          PY
+      - name: Fast-forward only the verified reference
+        shell: bash
+        run: |
+          set -euo pipefail
+          git push origin HEAD:refs/heads/orange-book-verified
