@@ -4,6 +4,18 @@ const fs=require('fs'),path=require('path'),zlib=require('zlib'),crypto=require(
 const SOURCE='https://www.fda.gov/media/76860/download?attachment=';
 const BASELINE={products:48990,patents:22599,exclusivities:2462};
 const LIMIT=20*1024*1024,EXPANDED_LIMIT=100*1024*1024;
+// Same rules as .github/workflows/verify-orange-book.yml and the website, so bad files stop before main.
+const HEADERS={
+ 'products.txt':'Ingredient~DF;Route~Trade_Name~Applicant~Strength~Appl_Type~Appl_No~Product_No~TE_Code~Approval_Date~RLD~RS~Type~Applicant_Full_Name',
+ 'patent.txt':'Appl_Type~Appl_No~Product_No~Patent_No~Patent_Expire_Date_Text~Drug_Substance_Flag~Drug_Product_Flag~Patent_Use_Code~Delist_Flag~Submission_Date',
+ 'exclusivity.txt':'Appl_Type~Appl_No~Product_No~Exclusivity_Code~Exclusivity_Date'
+};
+const MONTHS='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
+function checkDate(text){
+ const m=/^([A-Z][a-z]{2}) (\d{1,2}), (\d{4})$/.exec(text),month=m?MONTHS.indexOf(m[1]):-1;
+ const date=m&&new Date(Date.UTC(+m[3],month,+m[2]));
+ if(month<0||date.getUTCMonth()!==month||date.getUTCDate()!==+m[2])throw Error('Invalid FDA date');
+}
 const crcTable=Array.from({length:256},(_,n)=>{for(let k=0;k<8;k++)n=n&1?0xedb88320^(n>>>1):n>>>1;return n>>>0;});
 function crc32(bytes){let crc=0xffffffff;for(const b of bytes)crc=crcTable[(crc^b)&255]^(crc>>>8);return (crc^0xffffffff)>>>0;}
 function unzip(payload){
@@ -32,31 +44,44 @@ function unzip(payload){
   const packed=payload.subarray(begin,begin+compressed);
   const bytes=method===0?Buffer.from(packed):zlib.inflateRawSync(packed,{maxOutputLength:EXPANDED_LIMIT});
   if(bytes.length!==size||crc32(bytes)!==crc)throw Error('ZIP CRC or size failed');
-  const name=fullName.replaceAll('\\','/').split('/').pop().toLowerCase();
-  if(['products.txt','patent.txt','exclusivity.txt'].includes(name)){
-   if(files.has(name))throw Error('Duplicate FDA table');
-   files.set(name,new TextDecoder('utf-8',{fatal:true}).decode(bytes).replace(/^\uFEFF/,''));
-  }
+  if(!Object.hasOwn(HEADERS,fullName)||files.has(fullName))throw Error('Unexpected or duplicate file in ZIP');
+  files.set(fullName,new TextDecoder('utf-8',{fatal:true}).decode(bytes).replace(/^\uFEFF/,''));
   cursor=next;
  }
  if(cursor!==end)throw Error('Invalid ZIP directory length');
  return files;
 }
 function validateZip(payload){
- const files=unzip(payload),tables={};
- for(const [name,width] of [['products.txt',14],['patent.txt',10],['exclusivity.txt',5]]){
+ const files=unzip(payload),ids=new Set(),counts={};
+ for(const [name,header] of Object.entries(HEADERS)){
   if(!files.has(name))throw Error('Missing FDA table');
-  const lines=files.get(name).split(/\r?\n/),header=lines.shift().split('~').map(s=>s.trim());
-  if(header.length!==width||header[0]!== (width===14?'Ingredient':'Appl_Type'))throw Error('FDA header changed');
-  const rows=lines.filter(s=>s.trim()).map(s=>s.split('~').map(x=>x.trim()));
-  if(!rows.length||rows.some(r=>r.length!==width))throw Error('Invalid FDA rows');
-  tables[name]=rows;
+  const text=files.get(name);
+  // Python treats these as line breaks and JavaScript does not. Reject instead of counting differently.
+  if(/\r(?!\n)|[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]/.test(text))throw Error('Unexpected control character');
+  const lines=text.split(/\r?\n/);
+  if(lines.at(-1)==='')lines.pop();
+  if(lines.shift()!==header)throw Error('FDA header changed');
+  if(!lines.length)throw Error('Invalid FDA rows');
+  const width=header.split('~').length;
+  for(const line of lines){
+   const r=line.split('~');
+   if(r.length!==width)throw Error('Invalid FDA rows');
+   const id=(name==='products.txt'?r.slice(5,8):r.slice(0,3)).join('|');
+   if(!/^[AN]\|\d{6}\|\d{3}$/.test(id))throw Error('Invalid FDA identifier');
+   if(name==='products.txt'){
+    if(ids.has(id))throw Error('Duplicate product');
+    ids.add(id);
+    if(!r[0]||!r[1].includes(';')||!r[2]||!['OTC','DISCN','RX'].includes(r[12]))throw Error('Incomplete product');
+    if(r[9]!=='Approved Prior to Jan 1, 1982')checkDate(r[9]);
+   }else{
+    if(!ids.has(id)||!r[3])throw Error('Unlinked or incomplete FDA record');
+    checkDate(r[4]);
+    if(name==='patent.txt'&&r[9])checkDate(r[9]);
+   }
+  }
+  counts[{'products.txt':'products','patent.txt':'patents','exclusivity.txt':'exclusivities'}[name]]=lines.length;
  }
- const key=(t,n,p)=>{if(!['N','A'].includes(t)||!/^\d+$/.test(n)||!/^\d+$/.test(p))throw Error('Invalid FDA identifier');return [t,n.padStart(6,'0'),p.padStart(3,'0')].join('|');};
- const products=tables['products.txt'].map(r=>key(r[5],r[6],r[7])),ids=new Set(products);
- if(ids.size!==products.length)throw Error('Duplicate product');
- for(const name of ['patent.txt','exclusivity.txt'])if(tables[name].some(r=>!ids.has(key(r[0],r[1],r[2]))))throw Error('Unlinked FDA record');
- return {products:products.length,patents:tables['patent.txt'].length,exclusivities:tables['exclusivity.txt'].length};
+ return counts;
 }
 function publishFiles(payload,output){
  const counts=validateZip(payload),latest=path.join(output,'latest.json');
@@ -72,8 +97,10 @@ function publishFiles(payload,output){
  if(fs.existsSync(target)){
   if(crypto.createHash('sha256').update(fs.readFileSync(target)).digest('hex')!==sha256)throw Error('Existing hash-named ZIP is corrupt');
  }else{
-  fs.writeFileSync(target+'.tmp',payload,{flag:'wx'});
-  fs.renameSync(target+'.tmp',target);
+  // Unique per run: a file left by an interrupted run must not block later downloads.
+  const partial=target+'.'+process.pid+'-'+crypto.randomUUID()+'.tmp';
+  try{fs.writeFileSync(partial,payload,{flag:'wx'});fs.renameSync(partial,target);}
+  finally{fs.rmSync(partial,{force:true});}
  }
  const pending=latest+'.tmp';fs.writeFileSync(pending,JSON.stringify(manifest,null,2));fs.renameSync(pending,latest);
  return manifest;

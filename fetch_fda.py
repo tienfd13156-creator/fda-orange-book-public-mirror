@@ -5,12 +5,25 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import urllib.request
 import zipfile
 
 SOURCE = 'https://www.fda.gov/media/76860/download?attachment='
 BASELINE = {'products': 48990, 'patents': 22599, 'exclusivities': 2462}
 LIMIT = 20 * 1024 * 1024
+# Same rules as validate_fda.cjs and .github/workflows/verify-orange-book.yml.
+HEADERS = {
+    'products.txt': 'Ingredient~DF;Route~Trade_Name~Applicant~Strength~Appl_Type~Appl_No~Product_No~TE_Code~Approval_Date~RLD~RS~Type~Applicant_Full_Name',
+    'patent.txt': 'Appl_Type~Appl_No~Product_No~Patent_No~Patent_Expire_Date_Text~Drug_Substance_Flag~Drug_Product_Flag~Patent_Use_Code~Delist_Flag~Submission_Date',
+    'exclusivity.txt': 'Appl_Type~Appl_No~Product_No~Exclusivity_Code~Exclusivity_Date',
+}
+
+
+def check_date(text):
+    if not re.fullmatch('[A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4}', text):
+        raise ValueError('Invalid FDA date')
+    dt.datetime.strptime(text, '%b %d, %Y')
 
 
 def validate_zip(payload):
@@ -21,35 +34,43 @@ def validate_zip(payload):
             raise ValueError('Uncompressed source too large')
         if archive.testzip() is not None:
             raise ValueError('ZIP CRC failed')
-        files = {}
-        for item in archive.infolist():
-            name = item.filename.replace('\\', '/').split('/')[-1].lower()
-            if name in ('products.txt', 'patent.txt', 'exclusivity.txt'):
-                if name in files:
-                    raise ValueError('Duplicate FDA file')
-                files[name] = archive.read(item).decode('utf-8-sig')
-    tables = {}
-    for name, width in [('products.txt', 14), ('patent.txt', 10), ('exclusivity.txt', 5)]:
-        lines = files[name].splitlines()
-        header = [s.strip() for s in lines[0].split('~')]
-        if len(header) != width or header[0] != ('Ingredient' if width == 14 else 'Appl_Type'):
+        if sorted(archive.namelist()) != sorted(HEADERS):
+            raise ValueError('Unexpected file list in ZIP')
+        files = {name: archive.read(name).decode('utf-8-sig') for name in HEADERS}
+    ids = set()
+    counts = {}
+    for kind, (name, header) in zip(BASELINE, HEADERS.items()):
+        # Python treats these as line breaks and JavaScript does not. Reject instead of counting differently.
+        if re.search('\r(?!\n)|[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]', files[name]):
+            raise ValueError('Unexpected control character')
+        head, *rows = files[name].splitlines() or ['']
+        if head != header:
             raise ValueError('FDA header changed')
-        rows = [[s.strip() for s in line.split('~')] for line in lines[1:] if line.strip()]
-        if not rows or any(len(row) != width for row in rows):
+        if not rows:
             raise ValueError('FDA rows invalid')
-        tables[name] = rows
-    def key(t, n, p):
-        if t not in ('N', 'A') or not n.isdigit() or not p.isdigit():
-            raise ValueError('Invalid FDA identifier')
-        return t, n.zfill(6), p.zfill(3)
-    products = [key(r[5], r[6], r[7]) for r in tables['products.txt']]
-    ids = set(products)
-    if len(ids) != len(products):
-        raise ValueError('Duplicate product')
-    for name in ('patent.txt', 'exclusivity.txt'):
-        if any(key(r[0], r[1], r[2]) not in ids for r in tables[name]):
-            raise ValueError('Unlinked patent/exclusivity')
-    return dict(zip(BASELINE, [len(tables[n]) for n in ('products.txt', 'patent.txt', 'exclusivity.txt')]))
+        for line in rows:
+            row = line.split('~')
+            if len(row) != header.count('~') + 1:
+                raise ValueError('FDA rows invalid')
+            key = '|'.join(row[5:8] if kind == 'products' else row[:3])
+            if not re.fullmatch('[AN][|][0-9]{6}[|][0-9]{3}', key):
+                raise ValueError('Invalid FDA identifier')
+            if kind == 'products':
+                if key in ids:
+                    raise ValueError('Duplicate product')
+                ids.add(key)
+                if not row[0] or ';' not in row[1] or not row[2] or row[12] not in ('OTC', 'DISCN', 'RX'):
+                    raise ValueError('Incomplete product')
+                if row[9] != 'Approved Prior to Jan 1, 1982':
+                    check_date(row[9])
+            else:
+                if key not in ids or not row[3]:
+                    raise ValueError('Unlinked or incomplete record')
+                check_date(row[4])
+                if kind == 'patents' and row[9]:
+                    check_date(row[9])
+        counts[kind] = len(rows)
+    return counts
 
 
 def publish_files(payload, output):

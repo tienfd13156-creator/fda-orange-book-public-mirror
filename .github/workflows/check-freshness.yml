@@ -1,0 +1,20 @@
+name: Alert when verified Orange Book data is overdue
+on:
+  schedule:
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  freshness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      # The source is refreshed weekly. More than 10 days means that a run was missed or rejected.
+      - name: Check the age of the verified snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin orange-book-verified
+          git show FETCH_HEAD:data/latest.json | python3 check_freshness.py 10

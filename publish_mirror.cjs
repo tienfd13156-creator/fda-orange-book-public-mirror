@@ -45,10 +45,15 @@ function publish(input,checkout,options={}){
  if(run(['status','--porcelain']))throw Error('Mirror checkout has uncommitted files; retained for review');
  run(['pull','--ff-only','origin','main']);
  const data=path.join(destination,'data');fs.mkdirSync(data,{recursive:true});
+ const latest=path.join(data,'latest.json');
+ if(fs.existsSync(latest)){
+  const live=JSON.parse(fs.readFileSync(latest,'utf8')),had=Date.parse(live.fetchedAt),now=Date.parse(item.manifest.fetchedAt);
+  if(!(now>had||now===had&&live.sha256===item.manifest.sha256))throw Error('Mirror already has a newer snapshot; nothing was changed');
+ }
  const zipTarget=path.join(data,item.manifest.file);
  if(fs.existsSync(zipTarget)&&crypto.createHash('sha256').update(fs.readFileSync(zipTarget)).digest('hex')!==item.manifest.sha256)throw Error('Hash-named remote ZIP has changed');
  fs.writeFileSync(zipTarget,item.bytes);
- fs.writeFileSync(path.join(data,'latest.json'),JSON.stringify(item.manifest,null,2)+'\n');
+ fs.writeFileSync(latest,JSON.stringify(item.manifest,null,2)+'\n');
  run(['add','--','data/'+item.manifest.file,'data/latest.json']);
  const staged=run(['diff','--cached','--name-only']).split('\n').filter(Boolean);
  if(staged.some(p=>!safePath(p)))throw Error('Refusing to publish files outside the public FDA data allowlist');
